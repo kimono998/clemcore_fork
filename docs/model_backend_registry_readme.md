@@ -146,12 +146,16 @@ All keys are optional and go inside `model_config`:
   "model_id": "org/my-model-FP8",
   "backend": "vllm",
   "model_config": {
-    "server_args": {"max_model_len": 32768},
+    "server_args": {"max_model_len": 32768, "reasoning_parser": "qwen3"},
     "extra_body": {"chat_template_kwargs": {"enable_thinking": true}},
     "timeout": 600
   }
 }
 ```
+
+With a `reasoning_parser`, the game gets only the answer; the reasoning is saved in the raw response of the turn.
+Reasoning counts towards the token limit `-l` (default 300). A reply that hits the limit is logged as a warning and 
+marked with `cut_off` in the turn's `clem_player` record, so raise `-l` for thinking models.
 
 The server uses the GPUs visible to the run (`CUDA_VISIBLE_DEVICES`). A model that needs several sets 
 `tensor_parallel_size` in `server_args`.

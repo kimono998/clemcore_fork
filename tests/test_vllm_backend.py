@@ -44,9 +44,17 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         log(event="request", ready=time.time() >= ready_at, body=body)
+        # "think": reply with reasoning; "long": cut off by the token limit, with an empty answer
+        text = body["messages"][-1]["content"]
+        message = {{"role": "assistant", "content": "pong"}}
+        finish = "stop"
+        if text == "think":
+            message.update(reasoning="hmm", reasoning_content="hmm")  # new and old vLLM field names
+        if text == "long":
+            message.update(content=None, reasoning="hmm, still thinking")
+            finish = "length"
         reply = {{"id": "1", "object": "chat.completion", "created": 0, "model": body["model"],
-                 "choices": [{{"index": 0, "finish_reason": "stop",
-                              "message": {{"role": "assistant", "content": "pong"}}}}]}}
+                 "choices": [{{"index": 0, "finish_reason": finish, "message": message}}]}}
         data = json.dumps(reply).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -214,6 +222,39 @@ class VLLMBackendTestCase(unittest.TestCase):
         self.play(games=("g1",), on_game=on_game)
         self.assertEqual(self.events("request")[0]["body"]["chat_template_kwargs"], {"enable_thinking": False})
         self.assertEqual(seen["timeout"], 123)
+
+    def test_thinking_reply_game_gets_answer_record_keeps_reasoning_history_has_none(self):
+        self.register()
+        seen = {}
+
+        def on_game(models):
+            _, response, text = models[0].generate_response([{"role": "user", "content": "think"}])
+            seen["text"], seen["message"] = text, response["choices"][0]["message"]
+            models[0].generate_response([{"role": "user", "content": "think"},
+                                         {"role": "assistant", "content": text},
+                                         {"role": "user", "content": "again"}])
+
+        self.play(games=("g1",), on_game=on_game)
+        self.assertEqual(seen["text"], "pong")
+        self.assertEqual(seen["message"]["reasoning"], "hmm")  # newer vLLM
+        self.assertEqual(seen["message"]["reasoning_content"], "hmm")  # older vLLM
+        history = self.events("request")[1]["body"]["messages"]
+        self.assertEqual(history[1], {"role": "assistant", "content": "pong"})
+
+    def test_cut_off_reply_warns_and_is_marked_also_with_empty_answer(self):
+        self.register()
+        seen = {}
+
+        def on_game(models):
+            seen["long"] = models[0].generate_response([{"role": "user", "content": "long"}])
+            seen["short"] = models[0].generate_response(MESSAGES)
+
+        with self.assertLogs("clemcore.backends.utils", "WARNING") as logs:
+            self.play(games=("g1",), on_game=on_game)
+        self.assertIn("-l", logs.output[0])
+        self.assertEqual(seen["long"][2], "")
+        self.assertTrue(seen["long"][1]["clem_player"]["cut_off"])
+        self.assertNotIn("cut_off", seen["short"][1]["clem_player"])
 
 
 def wait_for_health(port):
