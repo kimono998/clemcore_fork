@@ -15,9 +15,10 @@ def run(game_benchmark: GameBenchmark,
         batch_size: int = 1
         ):
     """
-        The dispatch run method checks if batchwise processing is possible:
+        The dispatch run method checks if batchwise or parallel processing is possible:
 
-        - If (a) all models support batching and (b) batch size is >1, then will delegate to the batchwise runner.
+        - If batch size is >1 and all models accept parallel requests, then will delegate to the parallel runner.
+        - If batch size is >1 and all models support batching, then will delegate to the batchwise runner.
         - Otherwise, will delegate to the sequential runner.
 
         If you want to have more control over the runner selection, then invoke them directly.
@@ -31,7 +32,14 @@ def run(game_benchmark: GameBenchmark,
         batch_size: The batch size to use (default: 1).
     """
     callbacks = callbacks or GameBenchmarkCallbackList()
-    if batch_size > 1 and Model.all_support_batching(player_models):
+    if batch_size > 1 and Model.all_support_parallel_requests(player_models):
+        from clemcore.clemgame.runners import parallel  # lazy import
+        stdout_logger.info("Start parallel runner for %s with models=[%s]  (batch_size=%s)",
+                           game_benchmark.game_name,
+                           ",".join(player_model.name for player_model in player_models),
+                           batch_size)
+        parallel.run(game_benchmark, game_instances, player_models, callbacks=callbacks, batch_size=batch_size)
+    elif batch_size > 1 and Model.all_support_batching(player_models):
         from clemcore.clemgame.runners import batchwise  # lazy import
         stdout_logger.info("Start batchwise runner for %s with models=[%s]  (batch_size=%s)",
                            game_benchmark.game_name,

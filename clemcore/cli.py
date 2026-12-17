@@ -491,10 +491,10 @@ Update Behavior:
                                  "Be careful with high values which might lead to exceed your API token limits."
                                  "Default: 300.")
     run_parser.add_argument("-b", "--batch_size", type=int, default=1,
-                            help="The batch size for response generation, that is, "
-                                 "the number of simultaneously played game instances. "
-                                 "Applies to all models that support batchwise generation, "
-                                 "otherwise the game instances will be played sequentially."
+                            help="The number of simultaneously played game instances. "
+                                 "Applies to models of the vllm and openai_compatible backends (parallel requests) "
+                                 "and to models that support batchwise generation; "
+                                 "otherwise the game instances will be played sequentially. "
                                  "Default: 1 (sequential processing).")
     run_parser.add_argument("-i", "--instances_filename", type=str, default=None,
                             help="The instances file name (.json suffix will be added automatically.")
