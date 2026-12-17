@@ -138,6 +138,7 @@ class VLLM(backends.Backend):
 
 
 class VLLMModel(openai_api.OpenAIModel):
+    supports_parallel_requests = True
 
     def __init__(self, client: openai.OpenAI, model_spec: backends.ModelSpec, server: VLLMServer = None):
         super().__init__(client, model_spec)

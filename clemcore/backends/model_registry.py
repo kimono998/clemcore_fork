@@ -406,6 +406,10 @@ class ModelRegistry:
 class Model(abc.ABC):
     """A local/remote proxy for a model to be called."""
 
+    # True for models that keep no state between requests, so that the runner may send several at once.
+    # All other models get a lock that allows only one generate_response call at a time.
+    supports_parallel_requests = False
+
     def __init__(self, model_spec: ModelSpec):
         """
         Args:
@@ -416,15 +420,16 @@ class Model(abc.ABC):
         self.__gen_args = dict()
         # Serialize concurrent generate_response calls so that multiple session threads
         # sharing one model instance produce correct, non-interleaved results (ADR-0001).
-        _lock = threading.Lock()
-        _original = self.generate_response
+        if not self.supports_parallel_requests:
+            _lock = threading.Lock()
+            _original = self.generate_response
 
-        @functools.wraps(_original)
-        def _thread_safe_generate(messages):
-            with _lock:
-                return _original(messages)
+            @functools.wraps(_original)
+            def _thread_safe_generate(messages):
+                with _lock:
+                    return _original(messages)
 
-        self.generate_response = _thread_safe_generate
+            self.generate_response = _thread_safe_generate
 
     def __str__(self):
         """Human-readable descriptor of this model."""
@@ -560,6 +565,10 @@ class Model(abc.ABC):
             bool: True if the model implements `generate_batch_response` as a callable, False otherwise.
         """
         return isinstance(self, BatchGenerativeModel)
+
+    @staticmethod
+    def all_support_parallel_requests(player_models: List["Model"]) -> bool:
+        return all(player_model.supports_parallel_requests for player_model in player_models)
 
     @staticmethod
     def all_support_batching(player_models: List["Model"]) -> bool:
