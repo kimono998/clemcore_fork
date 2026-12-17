@@ -1,8 +1,11 @@
 import argparse
+import signal
 import sys
+import threading
 import textwrap
 import logging
 import uvicorn
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import List, Dict, Union, Callable, Optional, Any
@@ -134,6 +137,23 @@ def list_games(game_selector: str, verbose: bool = False):
             print(game_name, wrapper.fill(game_spec["description"]))
 
 
+@contextmanager
+def _sigterm_as_exit():
+    """Turn SIGTERM into SystemExit, so that cleanup code (e.g. stopping a vLLM server) runs."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def on_sigterm(signum, frame):
+        raise SystemExit(128 + signum)
+
+    previous = signal.signal(signal.SIGTERM, on_sigterm)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
 def run(game_selectors: Union[str, Dict, GameSpec, List[Union[str, Dict, GameSpec]]],
         model_selectors: List[backends.ModelSpec],
         *,
@@ -168,58 +188,63 @@ def run(game_selectors: Union[str, Dict, GameSpec, List[Union[str, Dict, GameSpe
             game_registry.get_game_specs_that_unify_with(game_selector))  # throws error when nothing unifies
     game_specs = list(game_specs)
 
-    # load models (can take some time for large local models)
-    player_models = backends.load_models(model_selectors, gen_args)
+    with _sigterm_as_exit():
+        # load models (can take some time for large local models)
+        player_models = backends.load_models(model_selectors, gen_args)
 
-    # setup reusable callbacks here once
-    # we name the run directory after the participating models
-    results_folder = ResultsFolder(results_dir_path, run_dir=Model.to_identifier(player_models))
-    model_infos = Model.to_infos(player_models)
-    callbacks = GameBenchmarkCallbackList([
-        InstanceFileSaver(results_folder),
-        ExperimentFileSaver(results_folder, player_model_infos=model_infos),
-        InteractionsFileSaver(results_folder, player_model_infos=model_infos),
-        RunFileSaver(results_folder, player_model_infos=model_infos),
-        PlayerFileSaver(results_folder),
-        SignalFileSaver(results_folder)
-    ])
-
-    all_start = datetime.now()
-    errors = []
-    for game_spec in game_specs:
         try:
-            # configure instance file to be used
-            if instances_filename:
-                game_spec.instances = instances_filename  # force the use of cli argument, when given
+            # setup reusable callbacks here once
+            # we name the run directory after the participating models
+            results_folder = ResultsFolder(results_dir_path, run_dir=Model.to_identifier(player_models))
+            model_infos = Model.to_infos(player_models)
+            callbacks = GameBenchmarkCallbackList([
+                InstanceFileSaver(results_folder),
+                ExperimentFileSaver(results_folder, player_model_infos=model_infos),
+                InteractionsFileSaver(results_folder, player_model_infos=model_infos),
+                RunFileSaver(results_folder, player_model_infos=model_infos),
+                PlayerFileSaver(results_folder),
+                SignalFileSaver(results_folder)
+            ])
 
-            experiment_filter = None
-            if experiment_name:
-                logger.info("Only running experiment: %s", experiment_name)
-                experiment_filter = lambda row: row["experiment"]["name"] == experiment_name
+            all_start = datetime.now()
+            errors = []
+            for game_spec in game_specs:
+                try:
+                    # configure instance file to be used
+                    if instances_filename:
+                        game_spec.instances = instances_filename  # force the use of cli argument, when given
 
-            with GameBenchmark.load_from_spec(game_spec) as game_benchmark:
-                time_start = datetime.now()
-                logger.info(f'Running {game_spec["game_name"]} (models={player_models})')
-                game_instances = GameInstances.from_game_spec(game_spec)
-                logger.info("Loaded %s (initially)", game_instances.describe())
-                game_instances = game_instances.filter(experiment_filter)
-                game_instances = game_instances.filter(instances_filter)
-                logger.info("Proceed with %s (after applying filters)", game_instances.describe())
-                dispatch.run(
-                    game_benchmark,
-                    game_instances,
-                    player_models,
-                    callbacks=callbacks,
-                    batch_size=batch_size
-                )
-                logger.info(f"Running {game_spec['game_name']} took: %s", datetime.now() - time_start)
-        except Exception as e:
-            logger.exception(e)
-            logger.error(e, exc_info=True)
-            errors.append(e)
-    logger.info("Running all benchmarks took: %s", datetime.now() - all_start)
-    if errors:
-        sys.exit(1)
+                    experiment_filter = None
+                    if experiment_name:
+                        logger.info("Only running experiment: %s", experiment_name)
+                        experiment_filter = lambda row: row["experiment"]["name"] == experiment_name
+
+                    with GameBenchmark.load_from_spec(game_spec) as game_benchmark:
+                        time_start = datetime.now()
+                        logger.info(f'Running {game_spec["game_name"]} (models={player_models})')
+                        game_instances = GameInstances.from_game_spec(game_spec)
+                        logger.info("Loaded %s (initially)", game_instances.describe())
+                        game_instances = game_instances.filter(experiment_filter)
+                        game_instances = game_instances.filter(instances_filter)
+                        logger.info("Proceed with %s (after applying filters)", game_instances.describe())
+                        dispatch.run(
+                            game_benchmark,
+                            game_instances,
+                            player_models,
+                            callbacks=callbacks,
+                            batch_size=batch_size
+                        )
+                        logger.info(f"Running {game_spec['game_name']} took: %s", datetime.now() - time_start)
+                except Exception as e:
+                    logger.exception(e)
+                    logger.error(e, exc_info=True)
+                    errors.append(e)
+            logger.info("Running all benchmarks took: %s", datetime.now() - all_start)
+            if errors:
+                sys.exit(1)
+        finally:
+            for model in player_models:
+                model.close()  # stops a vLLM server we started
 
 
 def score(game_selector: Union[str, Dict, GameSpec], results_dir: str = None, model_selector: str = None):

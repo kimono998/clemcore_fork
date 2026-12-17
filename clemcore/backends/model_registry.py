@@ -430,6 +430,10 @@ class Model(abc.ABC):
         """Human-readable descriptor of this model."""
         return f"{self.name}"
 
+    def close(self):
+        """Release resources held by this model, e.g. a server it started. Called once at the end of a run."""
+        pass
+
     @staticmethod
     def to_identifier(player_models: List["Model"]):
         """Generate a unique and (where possible) human-readable identifier for a list of models.

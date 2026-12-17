@@ -1,0 +1,241 @@
+import json
+import os
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from contextlib import ExitStack
+from pathlib import Path
+from unittest.mock import patch, MagicMock
+
+from clemcore.cli import run
+
+# Stand-in for `vllm serve <model> --host H --port P ...`. Logs what it sees to $FAKE_VLLM_LOG.
+# $FAKE_VLLM_MODE: "ok" (ready after 0.5s) or "fail" (prints an error and exits).
+FAKE_VLLM = '''#!{python}
+import json, os, subprocess, sys, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+log_path = os.environ["FAKE_VLLM_LOG"]
+def log(**event):
+    with open(log_path, "a") as f:
+        f.write(json.dumps(event) + chr(10))
+
+argv = sys.argv[1:]
+log(event="start", argv=argv)
+if os.environ.get("FAKE_VLLM_MODE") == "fail":
+    print("Traceback: unrecognized argument --bad-setting", file=sys.stderr)
+    sys.exit(2)
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+log(event="child", pid=child.pid)
+ready_at = time.time() + 0.5
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+    def do_GET(self):
+        self.send_response(200 if time.time() >= ready_at else 503)
+        self.end_headers()
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        log(event="request", ready=time.time() >= ready_at, body=body)
+        reply = {{"id": "1", "object": "chat.completion", "created": 0, "model": body["model"],
+                 "choices": [{{"index": 0, "finish_reason": "stop",
+                              "message": {{"role": "assistant", "content": "pong"}}}}]}}
+        data = json.dumps(reply).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+port = int(argv[argv.index("--port") + 1])
+ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+'''
+
+MESSAGES = [{"role": "user", "content": "ping"}]
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+class VLLMBackendTestCase(unittest.TestCase):
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.log = self.dir / "fake_vllm.log"
+        self.bin = self.dir / "bin"
+        self.bin.mkdir()
+        fake = self.bin / "vllm"
+        fake.write_text(FAKE_VLLM.format(python=sys.executable))
+        fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+        # a bystander that must survive everything
+        self.bystander = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(self.bystander.kill)
+
+        self.env = patch.dict(os.environ, {"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+                                           "FAKE_VLLM_LOG": str(self.log), "FAKE_VLLM_MODE": "ok"})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        cwd = os.getcwd()
+        os.chdir(self.dir)  # the model registry is read from here
+        self.addCleanup(os.chdir, cwd)
+        self.addCleanup(self.kill_leftovers)
+
+    def kill_leftovers(self):
+        for event in self.events("child"):
+            if alive(event["pid"]):
+                os.kill(event["pid"], signal.SIGKILL)
+
+    def events(self, kind):
+        if not self.log.exists():
+            return []
+        lines = [json.loads(line) for line in self.log.read_text().splitlines()]
+        return [e for e in lines if e["event"] == kind]
+
+    def register(self, **model_config):
+        entry = {"model_name": "fake", "model_id": "org/fake", "backend": "vllm", "model_config": model_config}
+        (self.dir / "model_registry.json").write_text(json.dumps([entry]))
+
+    def play(self, games=("g1", "g2"), models=("fake",), on_game=None):
+        """Run cli.run with stand-in games; on_game(models) is called once per game."""
+        def fake_dispatch(benchmark, instances, player_models, **kwargs):
+            on_game(player_models)
+
+        on_game = on_game or (lambda player_models: player_models[0].generate_response(MESSAGES))
+        specs = [MagicMock(**{"__getitem__.return_value": g}) for g in games]
+        with ExitStack() as stack:
+            stack.enter_context(patch("clemcore.cli.dispatch.run", fake_dispatch))
+            stack.enter_context(patch("clemcore.cli.GameRegistry")).from_directories_and_cwd_files \
+                .return_value.get_game_specs_that_unify_with.side_effect = [[s] for s in specs]
+            for name in ["GameBenchmark", "GameInstances", "ResultsFolder", "GameBenchmarkCallbackList",
+                         "InstanceFileSaver", "ExperimentFileSaver", "InteractionsFileSaver", "RunFileSaver",
+                         "PlayerFileSaver", "SignalFileSaver"]:
+                stack.enter_context(patch(f"clemcore.cli.{name}"))
+            run(list(games), list(models), gen_args=dict(temperature=0.0, max_tokens=10))
+
+    def assert_server_stopped(self):
+        child = self.events("child")[0]["pid"]
+        deadline = time.time() + 5
+        while alive(child) and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(alive(child), "server child process is still running")
+        self.assertIsNone(self.bystander.poll(), "an unrelated process was stopped")
+
+    def test_one_server_for_two_games_and_no_request_before_ready(self):
+        self.register()
+        self.play()
+        self.assertEqual(len(self.events("start")), 1)
+        requests = self.events("request")
+        self.assertEqual(len(requests), 2)
+        self.assertTrue(all(r["ready"] for r in requests))
+        self.assert_server_stopped()
+
+    def test_server_stops_after_error_interrupt_and_sigterm(self):
+        self.register()
+        failures = {
+            "error": lambda: 1 / 0,
+            "interrupt": lambda: (_ for _ in ()).throw(KeyboardInterrupt()),
+            "sigterm": lambda: os.kill(os.getpid(), signal.SIGTERM),
+        }
+        for name, fail in failures.items():
+            with self.subTest(name):
+                self.log.unlink(missing_ok=True)
+                try:
+                    self.play(games=("g1",), on_game=lambda models: fail())
+                except (SystemExit, KeyboardInterrupt):
+                    pass
+                self.assertEqual(len(self.events("start")), 1)
+                self.assert_server_stopped()
+
+    def test_server_args_reach_the_command_and_clemcore_sets_only_its_own(self):
+        self.register(server_args={"max_model_len": 4096, "enable_prefix_caching": True,
+                                   "reasoning_parser": "qwen3"})
+        self.play(games=("g1",), on_game=lambda models: None)
+        argv = self.events("start")[0]["argv"]
+        self.assertEqual(argv[:2], ["serve", "org/fake"])
+        self.assertEqual(argv[2:4], ["--host", "127.0.0.1"])
+        self.assertEqual(argv[4], "--port")
+        self.assertEqual(argv[6:], ["--max-model-len", "4096", "--enable-prefix-caching",
+                                    "--reasoning-parser", "qwen3"])
+
+    def test_failed_startup_stops_the_run_and_shows_the_servers_message(self):
+        self.register()
+        with patch.dict(os.environ, {"FAKE_VLLM_MODE": "fail"}):
+            with self.assertRaises(RuntimeError) as cm:
+                self.play()
+        self.assertIn("unrecognized argument --bad-setting", str(cm.exception))
+        self.assertEqual(len(self.events("request")), 0)
+
+    def test_base_url_starts_nothing_and_needs_no_vllm(self):
+        port = free_port()
+        server = subprocess.Popen([str(self.bin / "vllm"), "serve", "x", "--port", str(port)])
+        self.addCleanup(server.kill)
+        wait_for_health(port)
+        self.register(base_url=f"http://127.0.0.1:{port}/v1")
+        with patch.dict(os.environ, {"PATH": "/nonexistent"}):  # vllm is not installed
+            self.play()
+        self.assertEqual(len(self.events("start")), 1)  # only ours
+        self.assertEqual(len(self.events("request")), 2)
+        self.assertIsNone(server.poll(), "a server we did not start was stopped")
+
+    def test_missing_vllm_gives_install_instructions_and_other_backends_run(self):
+        self.register()
+        with patch.dict(os.environ, {"PATH": "/nonexistent"}):
+            with self.assertRaises(SystemExit) as cm:
+                self.play()
+            self.assertIn("pip install vllm", str(cm.exception))
+            ran = []
+            self.play(games=("g1",), models=("mock",), on_game=lambda models: ran.append(models))
+            self.assertEqual(len(ran), 1)
+
+    def test_extra_body_is_sent_and_timeout_can_be_set_per_model(self):
+        self.register(extra_body={"chat_template_kwargs": {"enable_thinking": False}}, timeout=123)
+        seen = {}
+
+        def on_game(models):
+            create = models[0].client.chat.completions.create
+            with patch.object(models[0].client.chat.completions, "create", wraps=create) as spy:
+                models[0].generate_response(MESSAGES)
+            seen["timeout"] = spy.call_args.kwargs["timeout"]
+
+        self.play(games=("g1",), on_game=on_game)
+        self.assertEqual(self.events("request")[0]["body"]["chat_template_kwargs"], {"enable_thinking": False})
+        self.assertEqual(seen["timeout"], 123)
+
+    def test_guide_shows_a_vllm_entry(self):
+        guide = (Path(__file__).parent.parent / "docs" / "model_backend_registry_readme.md").read_text()
+        self.assertIn('"backend": "vllm"', guide)
+        self.assertIn("server_args", guide)
+
+
+def free_port():
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def wait_for_health(port):
+    import urllib.request
+    for _ in range(100):
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1)
+            return
+        except OSError:
+            time.sleep(0.1)
+    raise TimeoutError("stand-in server did not start")
+
+
+if __name__ == "__main__":
+    unittest.main()

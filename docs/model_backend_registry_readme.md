@@ -125,6 +125,37 @@ vllm serve Qwen/Qwen3.5-4B --port 8000 --reasoning-parser qwen3
 }
 ```
 
+### vLLM Backend
+The python module of this backend is `clemcore/backends/vllm_api.py.`  
+Choosing this backend is enough to run a game. Clemcore starts `vllm serve` for the model on a free port, waits until 
+it is ready, uses it for all games in the run and stops it at the end (also after an error or an interrupt). 
+vLLM must be installed for this (`pip install vllm`); clemcore never installs it. No entry in `key.json` is needed.
+
+All keys are optional and go inside `model_config`:
+
+| Key           | Type   | Description                                                                                                                                              |
+|---------------|--------|----------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `server_args` | object | Settings passed to `vllm serve` unchanged, e.g. `{"max_model_len": 32768}` becomes `--max-model-len 32768`. `true` becomes a bare flag, `false` becomes `--no-<flag>`. Clemcore itself sets only the model, host and port. |
+| `base_url`    | string | Address of a server that is already running, e.g. `http://localhost:8000/v1`. Clemcore then starts nothing, stops nothing and vLLM need not be installed. |
+| `extra_body`  | object | Additional request arguments, sent with every request.                                                                                                   |
+| `timeout`     | number | Request timeout in seconds. Raise it for models that think for minutes.                                                                                  |
+
+```json
+{
+  "model_name": "my-model",
+  "model_id": "org/my-model-FP8",
+  "backend": "vllm",
+  "model_config": {
+    "server_args": {"max_model_len": 32768},
+    "extra_body": {"chat_template_kwargs": {"enable_thinking": true}},
+    "timeout": 600
+  }
+}
+```
+
+The server uses the GPUs visible to the run (`CUDA_VISIBLE_DEVICES`). A model that needs several sets 
+`tensor_parallel_size` in `server_args`.
+
 # Backend Classes
 Model registry entries are mainly used for two classes: `backends.ModelSpec` and `backends.Model`.
 ## ModelSpec

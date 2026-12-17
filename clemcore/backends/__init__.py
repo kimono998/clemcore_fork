@@ -81,13 +81,18 @@ def load_models(model_specs: List[str | ModelSpec], gen_args: Dict = None) -> Li
     # ready to rumble, do the heavy lifting only now, that is, loading the additional modules
     start = datetime.now()
     player_models = []
-    for unified_model_spec in unified_model_specs:
-        logger.info(f"Dynamically import backend {unified_model_spec.backend}")
-        backend = _backend_registry.get_backend_for(unified_model_spec.backend)
-        model = backend.get_model_for(unified_model_spec)
-        model.set_gen_args(**gen_args)  # todo make this somehow available in generate method?
-        logger.info(f"Successfully loaded {unified_model_spec.model_name} model")
-        player_models.append(model)
+    try:
+        for unified_model_spec in unified_model_specs:
+            logger.info(f"Dynamically import backend {unified_model_spec.backend}")
+            backend = _backend_registry.get_backend_for(unified_model_spec.backend)
+            model = backend.get_model_for(unified_model_spec)
+            model.set_gen_args(**gen_args)  # todo make this somehow available in generate method?
+            logger.info(f"Successfully loaded {unified_model_spec.model_name} model")
+            player_models.append(model)
+    except BaseException:
+        for model in player_models:  # do not leave already started servers behind
+            model.close()
+        raise
     logger.info("Loading models took: %s", datetime.now() - start)
 
     return player_models
