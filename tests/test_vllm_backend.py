@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch, MagicMock
 
+from clemcore.backends import ModelSpec
 from clemcore.backends.vllm_api import find_free_port
 from clemcore.cli import run
 
@@ -186,9 +187,11 @@ class VLLMBackendTestCase(unittest.TestCase):
     def test_two_different_managed_models_fail_before_any_server_starts(self):
         self.register_all({"model_name": "fake", "model_id": "org/fake"},
                           {"model_name": "other", "model_id": "org/other"})
-        with self.assertRaises(ValueError) as cm:
-            self.play(models=("fake", "other"))
-        self.assertIn("base_url", str(cm.exception))
+        same_model_other_settings = ModelSpec(model_name="fake", model_config={"timeout": 5})
+        for second in ("other", same_model_other_settings):
+            with self.assertRaises(ValueError) as cm:
+                self.play(models=("fake", second))
+            self.assertIn("base_url", str(cm.exception))
         self.assertEqual(self.events("start"), [])
 
     def test_local_and_remote_player_each_use_their_own_server(self):
