@@ -40,14 +40,14 @@ Playing episodes in parallel is a feature of the runner, so other backends that 
 - **Design:** up to `-b` threads. Each plays one whole episode with its own game master, then takes the next. An episode therefore never has more than one unanswered turn, and replies need no routing.
 - **Which runner:** with `-b` above 1, play in parallel if every player's backend is marked safe for it. Otherwise choose as today: Hugging Face batching if every player supports it, else one by one.
 - **Safe backends:** `vllm` and the OpenAI-compatible backend, which keep no state between requests. Their models skip the lock that allows one request at a time. All others keep it.
-- **Shared parts:** loading and closing a game, and the callbacks that write results, run under a lock. Callbacks of different episodes may alternate, but those of one episode stay in order. The results folder layout doesn't change.
+- **Shared parts:** one lock covers everything except waiting for a model's reply. Game code and callbacks therefore run one at a time. Callbacks of different episodes may alternate, but those of one episode stay in order. The results folder layout doesn't change.
 - **Game code:** no changes. Games already play with several open episodes, each with its own game master, in Hugging Face batching.
 - **Rate limits:** for remote APIs, the user picks a `-b` that the provider allows.
 
 ### The vLLM backend
 
 - **Managed server:** by default clemcore starts `vllm serve`, waits until the model is ready, reuses the server for all games in the run, and stops it at the end, on an error and on an interrupt. It picks a free port, so that two runs can share a machine.
-- **Existing server:** if the model's registry entry has a `base_url`, clemcore connects to it and never stops it. vLLM need not be installed for this.
+- **Existing server:** if the entry's `model_config` has a `base_url`, clemcore connects to it and never stops it. vLLM need not be installed for this.
 - **Missing vLLM:** explain how to install it and exit. Clemcore never installs it.
 - **Server settings:** everything in the entry's `server_args` is passed to `vllm serve` unchanged. Clemcore sets only the model, host and port. vLLM reports unknown or wrong settings at startup, and clemcore shows its message.
 - **GPUs:** the server uses the GPUs visible to the run (`CUDA_VISIBLE_DEVICES`). A model that needs several sets `tensor_parallel_size`.
@@ -76,7 +76,7 @@ A registry entry, with example values:
 
 ### Errors
 
-- **A request fails after its retries:** the episode is marked with `error.json`, as today, and the next one starts. To re-run failed episodes, use the existing instances file option (`-i`) or the `instances_filter` argument in Python.
+- **A request fails after its retries:** the episode is marked with `error.json`, and the next one starts. To re-run failed episodes, use the existing instances file option (`-i`) or the `instances_filter` argument in Python.
 - **The server dies:** stop the run and report it with the end of the server's log. Unfinished episodes are not saved as complete.
 - **Timeout:** a registry setting per model, since long reasoning can take minutes.
 
