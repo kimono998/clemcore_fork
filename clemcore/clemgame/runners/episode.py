@@ -1,8 +1,33 @@
+import threading
 from contextlib import nullcontext
 from typing import List, ContextManager
 
 from clemcore.backends import Model
 from clemcore.clemgame.envs.pettingzoo.master import GameMasterEnv
+
+
+class RunStopped(BaseException):
+    """Raised in a thread that tries to continue after the run has stopped. Ends the thread quietly."""
+
+
+class RunLock:
+    """The lock of a parallel run. Once stopped, taking it raises RunStopped: no more turns, callbacks or files."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.stopped = False
+
+    def stop(self):
+        self.stopped = True
+
+    def __enter__(self):
+        self._lock.acquire()
+        if self.stopped:
+            self._lock.release()
+            raise RunStopped()
+
+    def __exit__(self, *exc):
+        self._lock.release()
 
 
 def play_episode(game_env: GameMasterEnv, row: dict, player_models: List[Model], lock: ContextManager = None):

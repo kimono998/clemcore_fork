@@ -238,6 +238,8 @@ def run(game_selectors: Union[str, Dict, GameSpec, List[Union[str, Dict, GameSpe
                             batch_size=batch_size
                         )
                         logger.info(f"Running {game_spec['game_name']} took: %s", datetime.now() - time_start)
+                except backends.ServerDied:
+                    raise  # the remaining games cannot be played either
                 except Exception as e:
                     logger.exception(e)
                     logger.error(e, exc_info=True)

@@ -1,5 +1,8 @@
+import _thread
 import json
 import re
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -7,7 +10,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from clemcore.backends import Model, ModelSpec
+from clemcore.backends import Model, ModelSpec, ServerDied
+from clemcore.backends.vllm_api import VLLMModel, VLLMServer
 from clemcore.clemgame import (GameBenchmark, GameBenchmarkCallback, GameBenchmarkCallbackList, GameInstances,
                                GameSpec, ResultsFolder, InstanceFileSaver, ExperimentFileSaver,
                                InteractionsFileSaver, RunFileSaver)
@@ -76,6 +80,20 @@ class ScriptedModel(Model):
         finally:
             with self._lock:
                 self.open -= 1
+
+
+class DeadServerModel(ScriptedModel):
+    """A model whose managed server process has already exited, with a last line in its output."""
+
+    def __init__(self):
+        super().__init__()
+        self.server = VLLMServer("org/fake", {})
+        self.server.output = tempfile.TemporaryFile()
+        self.server.process = subprocess.Popen([sys.executable, "-c", "print('boom: out of memory')"],
+                                               stdout=self.server.output)
+        self.server.process.wait()
+
+    check_server = VLLMModel.check_server
 
 
 class NotParallelModel(ScriptedModel):
@@ -175,6 +193,52 @@ class ParallelRunnerTestCase(unittest.TestCase):
                 error = json.loads((root / "A" / "instance_00001" / "error.json").read_text())
                 self.assertEqual(error["error"], "ConnectionError")
                 self.assertEqual(len(list(root.rglob("error.json"))), 1)  # reported exactly once
+
+    def test_an_interrupt_ends_the_run_while_replies_are_pending(self):
+        model = ScriptedModel()
+        model.gates = {"A0": threading.Event(), "A1": threading.Event()}
+        self.addCleanup(lambda: [gate.set() for gate in model.gates.values()])
+
+        def interrupt_when_both_wait():
+            while len(model.requests) < 2:
+                time.sleep(0.01)
+            _thread.interrupt_main()
+
+        threading.Thread(target=interrupt_when_both_wait, daemon=True).start()
+        started = time.time()
+        with self.assertRaises(KeyboardInterrupt):
+            self.play(model, rows({"A": [0, 1, 2]}), 2)
+        self.assertLess(time.time() - started, 5)
+        for gate in model.gates.values():  # the replies arrive late
+            gate.set()
+        while model.open:
+            time.sleep(0.01)
+        time.sleep(0.1)
+        self.assertEqual(list(self.dir.rglob("completed.json")), [])
+        self.assertTrue({"step", "end"}.isdisjoint(e for _, e in self.event_log.events))  # no turn after the interrupt
+        self.assertNotIn("A2", model.requests)
+
+    def test_a_dead_server_stops_the_parallel_run_with_its_last_output(self):
+        model = DeadServerModel()
+        model.fail_on.add("A0")
+        model.gates["A1"] = threading.Event()  # still waiting when the server is found dead
+        self.addCleanup(model.gates["A1"].set)
+        with self.assertRaises(ServerDied) as cm:
+            self.play(model, rows({"A": [0, 1, 2]}), 2)
+        self.assertIn("boom: out of memory", str(cm.exception))
+        model.gates["A1"].set()
+        time.sleep(0.2)
+        self.assertNotIn("A2", model.requests)
+        self.assertEqual(list(self.dir.rglob("completed.json")), [])  # the unfinished episode is not complete
+
+    def test_a_dead_server_stops_the_sequential_run(self):
+        model = DeadServerModel()
+        model.fail_on.add("A0")
+        with self.assertRaises(ServerDied) as cm:
+            self.play(model, rows({"A": [0, 1]}), 1)
+        self.assertIn("boom: out of memory", str(cm.exception))
+        self.assertEqual(model.requests, ["A0"])
+        self.assertEqual(list(self.dir.rglob("completed.json")), [])
 
     def test_callbacks_of_one_episode_stay_in_order(self):
         model = ScriptedModel()

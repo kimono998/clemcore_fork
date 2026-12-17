@@ -30,6 +30,7 @@ def run(game_benchmark: GameBenchmark,
             error_count += 1
             for model in player_models:
                 model.reset()
+                model.check_server()  # raises ServerDied: nothing can be played anymore
     game_env.close()
     if error_count > 0:
         stdout_logger.error(

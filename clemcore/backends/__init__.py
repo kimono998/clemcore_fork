@@ -5,6 +5,7 @@ from clemcore.backends.model_registry import (
     ModelSpec,
     ModelRegistry,
     Model,
+    ServerDied,
     HumanModel,
     CustomResponseModel,
     BatchGenerativeModel
@@ -17,6 +18,7 @@ logger = logging.getLogger(__name__)  # by default also logged to console
 
 __all_ = [
     "Model",
+    "ServerDied",
     "BatchGenerativeModel",
     "ModelSpec",
     "ModelRegistry",

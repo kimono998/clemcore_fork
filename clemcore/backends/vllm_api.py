@@ -97,6 +97,12 @@ class VLLMServer:
         lines = self.output.read().decode(errors="replace").splitlines()
         return "\n".join(lines[-LOG_TAIL_LINES:])
 
+    def check(self):
+        """Raise ServerDied, with the end of the server's output, if the process has exited."""
+        if self.process is not None and self.process.poll() is not None:
+            raise backends.ServerDied(f"The vLLM server exited (code {self.process.returncode}). "
+                                      f"The end of its output:\n{self._output_tail()}")
+
     def stop(self):
         """Stop the server and its child processes. Only touches the process group we started."""
         if self.process is None:
@@ -158,6 +164,10 @@ class VLLMModel(openai_api.OpenAIModel):
     def close(self):
         if self.server:
             self.server.stop()
+
+    def check_server(self):
+        if self.server:
+            self.server.check()
 
     def server_info(self) -> dict:
         """What the server reports, for the run settings. Whatever cannot be read is "unknown"."""

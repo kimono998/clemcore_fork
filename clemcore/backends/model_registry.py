@@ -403,6 +403,10 @@ class ModelRegistry:
         return unified_model_spec
 
 
+class ServerDied(RuntimeError):
+    """The server process that a run started has exited. Nothing can be played anymore."""
+
+
 class Model(abc.ABC):
     """A local/remote proxy for a model to be called."""
 
@@ -437,6 +441,10 @@ class Model(abc.ABC):
 
     def close(self):
         """Release resources held by this model, e.g. a server it started. Called once at the end of a run."""
+        pass
+
+    def check_server(self):
+        """Raise ServerDied if a server this run started has exited. Runners call this after a failed episode."""
         pass
 
     @staticmethod
