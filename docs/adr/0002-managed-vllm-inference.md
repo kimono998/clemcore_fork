@@ -1,11 +1,17 @@
-# Let clemcore manage vLLM and overlap requests across episodes
+# Let clemcore manage vLLM and play episodes in parallel
 
-Selecting the `vllm` backend gives clemcore responsibility for launching the server, reusing it across games in the run, and stopping it on completion, error or interruption. The first release targets self-hosted vLLM only. It stays optional because it has its own hardware and dependency requirements. If the executable is missing, clemcore will give installation instructions and let the user choose how to install it.
+Selecting the `vllm` backend gives clemcore responsibility for launching the server, reusing it across games in the run, and stopping it on completion, error or interruption. If the model's registry entry names a running server, clemcore connects to it instead and never stops it. vLLM stays optional because it has its own hardware and dependency requirements. If it is missing, clemcore gives installation instructions and lets the user choose how to install it.
 
-We will reuse the OpenAI-compatible chat protocol and let vLLM apply the model's chat template. This keeps tokenizer dependencies on the server. Model-specific settings can travel in `extra_body`.
+We reuse the OpenAI-compatible chat protocol and let vLLM apply the model's chat template. This keeps tokenizer dependencies on the server. Server settings are passed to vLLM unchanged, so new ones need no clemcore change. The cost is that mistakes only show when the server starts.
+
+## GPU placement
+
+A run has at most one local vLLM model, which uses the GPUs visible to the run. Self-play shares its server, and a remote API player needs no GPU. Two different local models would need rules for dividing the GPUs, so we leave that for later.
 
 ## Scheduling
 
-For vLLM, `-b N` will allow up to N outstanding turn requests across independent episodes. As each reply arrives, its episode can advance immediately. Waiting for the slowest reply in each group would leave capacity idle, so vLLM will form the inference batches. Local Hugging Face models retain their existing batch generation and the protection described in [ADR 1](0001-shared-model-lock.md).
+`-b N` plays up to N episodes at the same time, each in its own thread with its own game master. Each episode moves on as soon as its reply arrives. Waiting for the slowest reply in each group would leave the GPU idle, so vLLM forms the inference batches. We chose threads over a central request scheduler because an episode then plays exactly as it does alone.
 
-If a turn request exhausts its retries, record the error for that episode and keep the other episodes running. If the managed server exits unexpectedly, stop the run because the remaining episodes depend on it.
+This belongs to the runner, not to vLLM: any backend that keeps no state between requests can be marked safe for it, and its models skip the lock described in [ADR 1](0001-shared-model-lock.md). Local Hugging Face models keep their batch generation and the lock.
+
+If a request fails after its retries, the error is recorded for that episode and the others continue. If the managed server dies, the run stops because the remaining episodes depend on it.
