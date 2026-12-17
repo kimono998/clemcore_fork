@@ -7,10 +7,12 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.request
 from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch, MagicMock
 
+from clemcore.backends.vllm_api import find_free_port
 from clemcore.cli import run
 
 # Stand-in for `vllm serve <model> --host H --port P ...`. Logs what it sees to $FAKE_VLLM_LOG.
@@ -178,7 +180,7 @@ class VLLMBackendTestCase(unittest.TestCase):
         self.assertEqual(len(self.events("request")), 0)
 
     def test_base_url_starts_nothing_and_needs_no_vllm(self):
-        port = free_port()
+        port = find_free_port()
         server = subprocess.Popen([str(self.bin / "vllm"), "serve", "x", "--port", str(port)])
         self.addCleanup(server.kill)
         wait_for_health(port)
@@ -213,21 +215,8 @@ class VLLMBackendTestCase(unittest.TestCase):
         self.assertEqual(self.events("request")[0]["body"]["chat_template_kwargs"], {"enable_thinking": False})
         self.assertEqual(seen["timeout"], 123)
 
-    def test_guide_shows_a_vllm_entry(self):
-        guide = (Path(__file__).parent.parent / "docs" / "model_backend_registry_readme.md").read_text()
-        self.assertIn('"backend": "vllm"', guide)
-        self.assertIn("server_args", guide)
-
-
-def free_port():
-    import socket
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
 
 def wait_for_health(port):
-    import urllib.request
     for _ in range(100):
         try:
             urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1)

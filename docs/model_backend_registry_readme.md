@@ -126,7 +126,7 @@ vllm serve Qwen/Qwen3.5-4B --port 8000 --reasoning-parser qwen3
 ```
 
 ### vLLM Backend
-The python module of this backend is `clemcore/backends/vllm_api.py.`  
+The python module of this backend is `clemcore/backends/vllm_api.py`.  
 Choosing this backend is enough to run a game. Clemcore starts `vllm serve` for the model on a free port, waits until 
 it is ready, uses it for all games in the run and stops it at the end (also after an error or an interrupt). 
 vLLM must be installed for this (`pip install vllm`); clemcore never installs it. No entry in `key.json` is needed.
