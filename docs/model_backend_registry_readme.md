@@ -161,6 +161,9 @@ For each game, `run.json` saves `batch_size` (`-b`) and, per vLLM model, what th
 version and, for a `base_url` server, the model entry from `/v1/models` (e.g. `max_model_len`). Whatever cannot be read 
 is saved as `"unknown"`. `server_args` and the seed are saved with the model spec.
 
+In self-play, both players share one model and one server. A run supports one model that clemcore starts a server for; 
+other players may use servers given by `base_url` or other backends.
+
 The server uses the GPUs visible to the run (`CUDA_VISIBLE_DEVICES`). A model that needs several sets 
 `tensor_parallel_size` in `server_args`.
 

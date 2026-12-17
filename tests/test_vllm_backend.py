@@ -53,7 +53,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        log(event="request", ready=time.time() >= ready_at, body=body)
+        log(event="request", ready=time.time() >= ready_at, port=port, body=body)
         # "think": reply with reasoning; "long": cut off by the token limit, with an empty answer
         text = body["messages"][-1]["content"]
         message = {{"role": "assistant", "content": "pong"}}
@@ -127,6 +127,10 @@ class VLLMBackendTestCase(unittest.TestCase):
         entry = {"model_name": "fake", "model_id": "org/fake", "backend": "vllm", "model_config": model_config}
         (self.dir / "model_registry.json").write_text(json.dumps([entry]))
 
+    def register_all(self, *entries):
+        (self.dir / "model_registry.json").write_text(json.dumps(
+            [{"backend": "vllm", **entry} for entry in entries]))
+
     def play(self, games=("g1", "g2"), models=("fake",), on_game=None, batch_size=1, save_run_file=False):
         """Run cli.run with stand-in games; on_game(models) is called once per game."""
         def fake_dispatch(benchmark, instances, player_models, callbacks, **kwargs):
@@ -151,12 +155,13 @@ class VLLMBackendTestCase(unittest.TestCase):
     def read_run_file(self):
         return json.loads(next((self.dir / "results").rglob("run.json")).read_text())
 
-    def assert_server_stopped(self):
-        child = self.events("child")[0]["pid"]
+    def assert_server_stopped(self, skip=0):
+        """All servers started by the run are gone; skip the first few children (stand-ins started by the test)."""
         deadline = time.time() + 5
-        while alive(child) and time.time() < deadline:
-            time.sleep(0.05)
-        self.assertFalse(alive(child), "server child process is still running")
+        for child in [e["pid"] for e in self.events("child")][skip:]:
+            while alive(child) and time.time() < deadline:
+                time.sleep(0.05)
+            self.assertFalse(alive(child), "server child process is still running")
         self.assertIsNone(self.bystander.poll(), "an unrelated process was stopped")
 
     def test_one_server_for_two_games_and_no_request_before_ready(self):
@@ -167,6 +172,41 @@ class VLLMBackendTestCase(unittest.TestCase):
         self.assertEqual(len(requests), 2)
         self.assertTrue(all(r["ready"] for r in requests))
         self.assert_server_stopped()
+
+    def test_self_play_shares_one_server_and_the_next_run_gets_a_fresh_one(self):
+        self.register()
+        for run_number in (1, 2):
+            self.play(games=("g1",), models=("fake", "fake"),
+                      on_game=lambda models: (self.assertIs(models[0], models[1]),
+                                              [m.generate_response(MESSAGES) for m in models]))
+            self.assertEqual(len(self.events("start")), run_number)
+            self.assert_server_stopped()
+        self.assertEqual(len(self.events("request")), 4)
+
+    def test_two_different_managed_models_fail_before_any_server_starts(self):
+        self.register_all({"model_name": "fake", "model_id": "org/fake"},
+                          {"model_name": "other", "model_id": "org/other"})
+        with self.assertRaises(ValueError) as cm:
+            self.play(models=("fake", "other"))
+        self.assertIn("base_url", str(cm.exception))
+        self.assertEqual(self.events("start"), [])
+
+    def test_local_and_remote_player_each_use_their_own_server(self):
+        port = find_free_port()
+        remote = subprocess.Popen([str(self.bin / "vllm"), "serve", "org/remote", "--port", str(port)])
+        self.addCleanup(remote.kill)
+        wait_for_health(port)
+        self.register_all({"model_name": "fake", "model_id": "org/fake"},
+                          {"model_name": "remote", "model_id": "org/remote",
+                           "model_config": {"base_url": f"http://127.0.0.1:{port}/v1"}})
+        self.play(games=("g1",), models=("fake", "remote", "fake"), batch_size=4,
+                  on_game=lambda models: [m.generate_response(MESSAGES) for m in models])
+        starts = {e["argv"][1]: e["argv"][e["argv"].index("--port") + 1] for e in self.events("start")}
+        self.assertEqual(len(starts), 2)  # ours and the stand-in remote: one server for the two local players
+        self.assertEqual([str(r["port"]) for r in self.events("request")],
+                         [starts["org/fake"], str(port), starts["org/fake"]])
+        self.assertEqual([r["body"]["model"] for r in self.events("request")], ["org/fake", "org/remote", "org/fake"])
+        self.assert_server_stopped(skip=1)
 
     def test_server_stops_after_error_interrupt_and_sigterm(self):
         self.register()

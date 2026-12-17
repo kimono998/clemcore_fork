@@ -45,9 +45,35 @@ class TinyGameMaster(DialogueGameMaster):
         self.set_context_for(player, f"turn {self.turns}")
 
 
+class PairGameMaster(DialogueGameMaster):
+    """Two players take turns, TURNS times each. Everything player 1 sees starts with "<prompt>-1", player 2 "<prompt>-2"."""
+
+    def _on_setup(self, **kwargs):
+        self.prompts = {}
+        for tag in ("1", "2"):
+            player = EchoPlayer(self.player_models[int(tag) - 1], name=f"P{tag}")
+            self.prompts[player] = f"{kwargs['prompt']}-{tag}"
+            self.add_player(player, initial_context=self.prompts[player])
+        self.turns = 0
+
+    def _parse_response(self, player, response):
+        return response
+
+    def _advance_game(self, player, parsed_response):
+        self.turns += 1
+        if self.turns == 2 * TURNS:
+            self.state.succeed()
+        self.set_context_for(player, f"{self.prompts[player]} turn {self.turns}")
+
+
 class TinyGame(GameBenchmark):
     def create_game_master(self, experiment, player_models):
         return TinyGameMaster(self.game_spec, experiment, player_models)
+
+
+class PairGame(GameBenchmark):
+    def create_game_master(self, experiment, player_models):
+        return PairGameMaster(self.game_spec, experiment, player_models)
 
 
 class ScriptedModel(Model):
@@ -60,6 +86,7 @@ class ScriptedModel(Model):
         self.fail_on = set()  # prompts whose request fails
         self.delays = {}  # prompt -> seconds
         self.requests = []
+        self.histories = []
         self.open = self.max_open = 0
         self._lock = threading.Lock()
 
@@ -67,6 +94,7 @@ class ScriptedModel(Model):
         prompt = messages[0]["content"].split("\n")[0]
         with self._lock:
             self.requests.append(prompt)
+            self.histories.append(list(messages))
             self.open += 1
             self.max_open = max(self.max_open, self.open)
         try:
@@ -239,6 +267,19 @@ class ParallelRunnerTestCase(unittest.TestCase):
         self.assertIn("boom: out of memory", str(cm.exception))
         self.assertEqual(model.requests, ["A0"])
         self.assertEqual(list(self.dir.rglob("completed.json")), [])
+
+    def test_self_play_requests_hold_only_that_players_history(self):
+        model = ScriptedModel()  # one model object for both players, as load_models gives it for self-play
+        folder = ResultsFolder(self.dir / "results", run_dir="run")
+        callbacks = GameBenchmarkCallbackList([InteractionsFileSaver(folder, player_model_infos=Model.to_infos([model] * 2))])
+        pair_game = PairGame(GameSpec(game_name="tiny", game_path=str(self.dir), players=2))
+        dispatch.run(pair_game, rows({"A": [0, 1, 2]}), [model, model], callbacks=callbacks, batch_size=3)
+        self.assertEqual(len(model.histories), 3 * 2 * TURNS)
+        for messages in model.histories:
+            own = messages[0]["content"]  # the player's initial context, e.g. "A0-1"
+            for message in messages:
+                self.assertTrue(message["content"].startswith(own), messages)
+            self.assertEqual([m["role"] for m in messages], ["user", "assistant", "user"][:len(messages)])
 
     def test_callbacks_of_one_episode_stay_in_order(self):
         model = ScriptedModel()

@@ -80,17 +80,31 @@ def load_models(model_specs: List[str | ModelSpec], gen_args: Dict = None) -> Li
         logger.info(f"Found registry entry for backend {backend_selector} "
                     f"-> {_backend_registry.get_first_file_matching(backend_selector)}")
 
+    # the GPU is for one managed vLLM model only (for now); fail before any server starts
+    managed = {spec.model_name for spec in unified_model_specs
+               if spec.backend == "vllm" and not getattr(spec, "model_config", {}).get("base_url")}
+    if len(managed) > 1:
+        raise ValueError(f"Only one model that clemcore starts a vLLM server for is supported per run, "
+                         f"but got {sorted(managed)}. Set `base_url` in the model_config of the others "
+                         f"to use servers that are already running.")
+
     # ready to rumble, do the heavy lifting only now, that is, loading the additional modules
     start = datetime.now()
     player_models = []
+    shared = {}  # players with the same stateless model share one model (and its server)
     try:
         for unified_model_spec in unified_model_specs:
+            if unified_model_spec.model_name in shared:
+                player_models.append(shared[unified_model_spec.model_name])
+                continue
             logger.info(f"Dynamically import backend {unified_model_spec.backend}")
             backend = _backend_registry.get_backend_for(unified_model_spec.backend)
             model = backend.get_model_for(unified_model_spec)
             model.set_gen_args(**gen_args)  # todo make this somehow available in generate method?
             logger.info(f"Successfully loaded {unified_model_spec.model_name} model")
             player_models.append(model)
+            if model.supports_parallel_requests:
+                shared[unified_model_spec.model_name] = model
     except BaseException:
         for model in player_models:  # do not leave already started servers behind
             model.close()
