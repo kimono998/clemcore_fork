@@ -10,6 +10,7 @@ import unittest
 import urllib.request
 from contextlib import ExitStack
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch, MagicMock
 
 from clemcore.backends.vllm_api import find_free_port
@@ -128,7 +129,8 @@ class VLLMBackendTestCase(unittest.TestCase):
 
     def play(self, games=("g1", "g2"), models=("fake",), on_game=None, batch_size=1, save_run_file=False):
         """Run cli.run with stand-in games; on_game(models) is called once per game."""
-        def fake_dispatch(benchmark, instances, player_models, **kwargs):
+        def fake_dispatch(benchmark, instances, player_models, callbacks, **kwargs):
+            callbacks.on_benchmark_start(SimpleNamespace(game_path="", game_name="g"))
             on_game(player_models)
 
         on_game = on_game or (lambda player_models: player_models[0].generate_response(MESSAGES))
@@ -137,7 +139,7 @@ class VLLMBackendTestCase(unittest.TestCase):
             stack.enter_context(patch("clemcore.cli.dispatch.run", fake_dispatch))
             stack.enter_context(patch("clemcore.cli.GameRegistry")).from_directories_and_cwd_files \
                 .return_value.get_game_specs_that_unify_with.side_effect = [[s] for s in specs]
-            keep = ["ResultsFolder", "RunFileSaver"] if save_run_file else []  # real, to read run.json
+            keep = ["ResultsFolder", "RunFileSaver", "GameBenchmarkCallbackList"] if save_run_file else []  # real, to read run.json
             for name in ["GameBenchmark", "GameInstances", "ResultsFolder", "GameBenchmarkCallbackList",
                          "InstanceFileSaver", "ExperimentFileSaver", "InteractionsFileSaver", "RunFileSaver",
                          "PlayerFileSaver", "SignalFileSaver"]:
@@ -145,6 +147,9 @@ class VLLMBackendTestCase(unittest.TestCase):
                     stack.enter_context(patch(f"clemcore.cli.{name}"))
             run(list(games), list(models), gen_args=dict(temperature=0.0, max_tokens=10), batch_size=batch_size,
                 results_dir_path=self.dir / "results")
+
+    def read_run_file(self):
+        return json.loads(next((self.dir / "results").rglob("run.json")).read_text())
 
     def assert_server_stopped(self):
         child = self.events("child")[0]["pid"]
@@ -270,12 +275,12 @@ class VLLMBackendTestCase(unittest.TestCase):
 
     def test_run_file_has_batch_size_and_version_of_a_managed_server(self):
         self.register(server_args={"seed": 7})
-        self.play(games=("g1",), on_game=lambda models: None, batch_size=4, save_run_file=True)
-        data = json.loads(next((self.dir / "results").rglob("run.json")).read_text())
-        self.assertEqual(data["batch_size"], 4)
+        for batch_size in (1, 4):  # the second run goes into the same folder
+            self.play(games=("g1",), on_game=lambda models: None, batch_size=batch_size, save_run_file=True)
+            data = self.read_run_file()
+            self.assertEqual(data["games"]["g"]["batch_size"], batch_size)
         self.assertEqual(data["player_models"]["0"]["model_spec"]["model_config"]["server_args"], {"seed": 7})
-        self.assertEqual(data["servers"]["0"]["vllm_version"], "0.9.9")
-        self.assertNotIn("model", data["servers"]["0"])
+        self.assertEqual(data["games"]["g"]["servers"]["0"]["vllm_version"], "0.9.9")
 
     def test_run_file_for_base_url_has_what_the_server_reports_and_unknown_for_the_rest(self):
         port = find_free_port()
@@ -284,15 +289,12 @@ class VLLMBackendTestCase(unittest.TestCase):
         wait_for_health(port)
         self.register(base_url=f"http://127.0.0.1:{port}/v1")
         self.play(games=("g1",), on_game=lambda models: None, save_run_file=True)
-        data = json.loads(next((self.dir / "results").rglob("run.json")).read_text())
-        self.assertEqual(data["servers"]["0"]["model"]["max_model_len"], 4096)
+        self.assertEqual(self.read_run_file()["games"]["g"]["servers"]["0"]["model"]["max_model_len"], 4096)
         server.kill()  # unreachable now: the lookup fails, the run does not
         server.wait()
-        next((self.dir / "results").rglob("run.json")).unlink()
         self.play(games=("g1",), on_game=lambda models: None, save_run_file=True)
-        data = json.loads(next((self.dir / "results").rglob("run.json")).read_text())
-        self.assertEqual(data["servers"]["0"]["vllm_version"], "unknown")
-        self.assertEqual(data["servers"]["0"]["model"], "unknown")
+        info = self.read_run_file()["games"]["g"]["servers"]["0"]
+        self.assertEqual((info["vllm_version"], info["model"]), ("unknown", "unknown"))
 
 
 def wait_for_health(port):
