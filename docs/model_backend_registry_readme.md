@@ -157,6 +157,10 @@ With a `reasoning_parser`, the game gets only the answer; the reasoning is saved
 Reasoning counts towards the token limit `-l` (default 300). A reply that hits the limit is logged as a warning and 
 marked with `cut_off` in the turn's `clem_player` record, so raise `-l` for thinking models.
 
+The run's `run.json` saves `batch_size` (`-b`) and, per vLLM model, what the server reports (`servers`): the vLLM 
+version and, for a `base_url` server, the model entry from `/v1/models` (e.g. `max_model_len`). Whatever cannot be read 
+is saved as `"unknown"`. `server_args` and the seed are saved with the model spec.
+
 The server uses the GPUs visible to the run (`CUDA_VISIBLE_DEVICES`). A model that needs several sets 
 `tensor_parallel_size` in `server_args`.
 

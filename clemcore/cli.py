@@ -13,6 +13,7 @@ from typing import List, Dict, Union, Callable, Optional, Any
 from tqdm import tqdm
 
 import clemcore.backends as backends
+from clemcore.backends.vllm_api import VLLMModel
 from clemcore.backends import ModelRegistry, BackendRegistry, Model, KeyRegistry
 from clemcore.clemgame import GameRegistry, GameSpec, InstanceFileSaver, ExperimentFileSaver, \
     InteractionsFileSaver, GameBenchmarkCallbackList, RunFileSaver, GameInstances, ResultsFolder, \
@@ -197,11 +198,13 @@ def run(game_selectors: Union[str, Dict, GameSpec, List[Union[str, Dict, GameSpe
             # we name the run directory after the participating models
             results_folder = ResultsFolder(results_dir_path, run_dir=Model.to_identifier(player_models))
             model_infos = Model.to_infos(player_models)
+            server_infos = {idx: m.server_info() for idx, m in enumerate(player_models) if isinstance(m, VLLMModel)}
             callbacks = GameBenchmarkCallbackList([
                 InstanceFileSaver(results_folder),
                 ExperimentFileSaver(results_folder, player_model_infos=model_infos),
                 InteractionsFileSaver(results_folder, player_model_infos=model_infos),
-                RunFileSaver(results_folder, player_model_infos=model_infos),
+                RunFileSaver(results_folder, player_model_infos=model_infos,
+                             batch_size=batch_size, server_infos=server_infos),
                 PlayerFileSaver(results_folder),
                 SignalFileSaver(results_folder)
             ])

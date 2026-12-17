@@ -117,6 +117,17 @@ class VLLMServer:
         logger.info("Stopped vLLM server on port %s", self.port)
 
 
+def get_json(url: str):
+    """Read a JSON answer from the server, or None if that is not possible."""
+    try:
+        no_proxy = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with no_proxy.open(url, timeout=10) as response:
+            return json.load(response)
+    except Exception as e:  # a failed lookup must never stop a run
+        logger.warning("Could not read %s: %s", url, e)
+        return None
+
+
 class VLLM(backends.Backend):
     """Backend for models served by vLLM: starts its own server, or connects to the one at `base_url`."""
 
@@ -147,3 +158,13 @@ class VLLMModel(openai_api.OpenAIModel):
     def close(self):
         if self.server:
             self.server.stop()
+
+    def server_info(self) -> dict:
+        """What the server reports, for the run settings. Whatever cannot be read is "unknown"."""
+        base_url = str(self.client.base_url).rstrip("/")
+        root = base_url.removesuffix("/v1")  # /version is on the server root
+        info = dict(base_url=base_url, vllm_version=(get_json(f"{root}/version") or {}).get("version", "unknown"))
+        if self.server is None:  # a server that is already running: its settings are not in our registry
+            models = (get_json(f"{base_url}/models") or {}).get("data", [])
+            info["model"] = next((m for m in models if m.get("id") == self.model_spec.model_id), "unknown")
+        return info
