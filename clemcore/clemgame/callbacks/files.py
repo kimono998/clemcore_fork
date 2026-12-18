@@ -138,7 +138,8 @@ class EpochResultsFolderCallback(GameBenchmarkCallback):
 
 class RunFileSaver(GameBenchmarkCallback):
 
-    def __init__(self, results_folder: ResultsFolder, *, player_model_infos: Any = None):
+    def __init__(self, results_folder: ResultsFolder, *, player_model_infos: Any = None,
+                 batch_size: int = None, server_infos: Dict = None):
         self.results_folder = results_folder
         self.game_info = None
         self.benchmark_start = None
@@ -147,6 +148,8 @@ class RunFileSaver(GameBenchmarkCallback):
                          created=datetime.now().isoformat(),
                          player_models=player_model_infos,
                          games={})
+        # saved per game, because a later run into the same folder can use other settings
+        self.run_settings = dict(batch_size=batch_size, servers=server_infos)
 
         model_dir_path = self.results_folder.to_run_dir_path()
         run_file_path = Path(model_dir_path / "run.json")
@@ -158,6 +161,7 @@ class RunFileSaver(GameBenchmarkCallback):
     def on_benchmark_start(self, game_benchmark: "GameBenchmark"):
         self.benchmark_start = datetime.now()
         self.game_info = dict(game_path=game_benchmark.game_path, benchmark_start=self.benchmark_start.isoformat())
+        self.game_info.update({k: v for k, v in self.run_settings.items() if v})
         self.data["games"][game_benchmark.game_name] = self.game_info
         store_json(self.data, "run.json", self.results_folder.to_run_dir_path())  # overwrite
 

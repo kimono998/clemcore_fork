@@ -155,6 +155,9 @@ class OpenAIModel(backends.Model):
         if 'extra_body' in model_config:
             gen_kwargs['extra_body'] = model_config['extra_body']
 
+        if 'timeout' in model_config:  # seconds, per request
+            gen_kwargs['timeout'] = model_config['timeout']
+
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug(f"Calling OpenAI API with parameters: {json.dumps(gen_kwargs, indent=2)}")
         api_response = self.client.chat.completions.create(**gen_kwargs)

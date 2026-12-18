@@ -1,7 +1,9 @@
 import abc
+import functools
 import hashlib
 import json
 import logging
+import threading
 from dataclasses import dataclass
 from operator import itemgetter
 from pathlib import Path
@@ -401,8 +403,16 @@ class ModelRegistry:
         return unified_model_spec
 
 
+class ServerDied(RuntimeError):
+    """The server process that a run started has exited. Nothing can be played anymore."""
+
+
 class Model(abc.ABC):
     """A local/remote proxy for a model to be called."""
+
+    # True for models that keep no state between requests, so that the runner may send several at once.
+    # All other models get a lock that allows only one generate_response call at a time.
+    supports_parallel_requests = False
 
     def __init__(self, model_spec: ModelSpec):
         """
@@ -412,10 +422,30 @@ class Model(abc.ABC):
         assert hasattr(model_spec, "model_name"), "The passed ModelSpec must have a `model_name` attribute"
         self.model_spec = model_spec
         self.__gen_args = dict()
+        # Serialize concurrent generate_response calls so that multiple session threads
+        # sharing one model instance produce correct, non-interleaved results (ADR-0001).
+        if not self.supports_parallel_requests:
+            _lock = threading.Lock()
+            _original = self.generate_response
+
+            @functools.wraps(_original)
+            def _thread_safe_generate(messages):
+                with _lock:
+                    return _original(messages)
+
+            self.generate_response = _thread_safe_generate
 
     def __str__(self):
         """Human-readable descriptor of this model."""
         return f"{self.name}"
+
+    def close(self):
+        """Release resources held by this model, e.g. a server it started. Called once at the end of a run."""
+        pass
+
+    def check_server(self):
+        """Raise ServerDied if a server this run started has exited. Runners call this after a failed episode."""
+        pass
 
     @staticmethod
     def to_identifier(player_models: List["Model"]):
@@ -543,6 +573,10 @@ class Model(abc.ABC):
             bool: True if the model implements `generate_batch_response` as a callable, False otherwise.
         """
         return isinstance(self, BatchGenerativeModel)
+
+    @staticmethod
+    def all_support_parallel_requests(player_models: List["Model"]) -> bool:
+        return all(player_model.supports_parallel_requests for player_model in player_models)
 
     @staticmethod
     def all_support_batching(player_models: List["Model"]) -> bool:

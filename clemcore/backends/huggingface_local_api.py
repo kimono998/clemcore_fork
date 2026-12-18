@@ -288,6 +288,14 @@ class HuggingfaceLocalModel(backends.BatchGenerativeModel):
             # set pad_token_id to tokenizer's eos_token_id to prevent excessive warnings:
             self.model.generation_config.pad_token_id = self.tokenizer.eos_token_id
 
+        # Qwen3.5 can use different tokens for end of text and end of chat turn.
+        # Keep the model's stop tokens and also stop at the tokenizer's turn boundary.
+        model_eos = self.model.generation_config.eos_token_id
+        stop_ids = [model_eos] if isinstance(model_eos, int) else (model_eos or [])
+        turn_end = self.tokenizer.eos_token_id
+        if turn_end is not None and turn_end not in stop_ids:
+            self.model.generation_config.eos_token_id = [*stop_ids, turn_end]
+
         self.device = next(self.model.parameters()).device
 
     @property

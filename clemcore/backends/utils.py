@@ -119,6 +119,12 @@ def ensure_messages_format(generate_response_fn):
     return wrapped_fn
 
 
+def was_cut_off(response_object) -> bool:
+    """True if an OpenAI-style response stopped because of the token limit."""
+    choices = response_object.get("choices") if isinstance(response_object, dict) else None
+    return bool(choices) and choices[0].get("finish_reason") == "length"
+
+
 def augment_response_object(generate_response_fn):
     """
     Decorator to augment the response object(s) with `clem_player` metadata.
@@ -157,6 +163,10 @@ def augment_response_object(generate_response_fn):
                 "response": response_text,
                 "model_name": self.name,
             }
+            if was_cut_off(response_object):  # also when the answer is empty
+                logger.warning("Response of %s was cut off by the token limit. "
+                               "Thinking models need a higher limit, use -l to raise it.", self.name)
+                response_object["clem_player"]["cut_off"] = True
             return prompt, response_object, response_text
 
         if isinstance(result, list):  # batch mode - update each tuple in the list

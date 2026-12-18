@@ -125,6 +125,48 @@ vllm serve Qwen/Qwen3.5-4B --port 8000 --reasoning-parser qwen3
 }
 ```
 
+### vLLM Backend
+The python module of this backend is `clemcore/backends/vllm_api.py`.  
+Choosing this backend is enough to run a game. Clemcore starts `vllm serve` for the model on a free port, waits until 
+it is ready, uses it for all games in the run and stops it at the end (also after an error or an interrupt). 
+vLLM must be installed for this (`pip install vllm`); clemcore never installs it. No entry in `key.json` is needed.
+
+All keys are optional and go inside `model_config`:
+
+| Key           | Type   | Description                                                                                                                                              |
+|---------------|--------|----------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `server_args` | object | Settings passed to `vllm serve` unchanged, e.g. `{"max_model_len": 32768}` becomes `--max-model-len 32768`. `true` becomes a bare flag, `false` becomes `--no-<flag>`. Clemcore itself sets only the model, host and port. |
+| `base_url`    | string | Address of a server that is already running, e.g. `http://localhost:8000/v1`. Clemcore then starts nothing, stops nothing and vLLM need not be installed. |
+| `extra_body`  | object | Additional request arguments, sent with every request.                                                                                                   |
+| `timeout`     | number | Request timeout in seconds. Raise it for models that think for minutes.                                                                                  |
+
+```json
+{
+  "model_name": "my-model",
+  "model_id": "org/my-model-FP8",
+  "backend": "vllm",
+  "model_config": {
+    "server_args": {"max_model_len": 32768, "reasoning_parser": "qwen3"},
+    "extra_body": {"chat_template_kwargs": {"enable_thinking": true}},
+    "timeout": 600
+  }
+}
+```
+
+With a `reasoning_parser`, the game gets only the answer; the reasoning is saved in the raw response of the turn.
+Reasoning counts towards the token limit `-l` (default 300). A reply that hits the limit is logged as a warning and 
+marked with `cut_off` in the turn's `clem_player` record, so raise `-l` for thinking models.
+
+For each game, `run.json` saves `batch_size` (`-b`) and, per vLLM model, what the server reports (`servers`): the vLLM 
+version and, for a `base_url` server, the model entry from `/v1/models` (e.g. `max_model_len`). Whatever cannot be read 
+is saved as `"unknown"`. `server_args` and the seed are saved with the model spec.
+
+In self-play, both players share one model and one server. A run supports one model that clemcore starts a server for; 
+other players may use servers given by `base_url` or other backends.
+
+The server uses the GPUs visible to the run (`CUDA_VISIBLE_DEVICES`). A model that needs several sets 
+`tensor_parallel_size` in `server_args`.
+
 # Backend Classes
 Model registry entries are mainly used for two classes: `backends.ModelSpec` and `backends.Model`.
 ## ModelSpec

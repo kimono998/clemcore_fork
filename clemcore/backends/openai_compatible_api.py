@@ -10,6 +10,10 @@ import clemcore.backends.openai_api as openai_api
 logger = logging.getLogger(__name__)
 
 
+class GenericOpenAIModel(openai_api.OpenAIModel):
+    supports_parallel_requests = True
+
+
 class GenericOpenAI(openai_api.OpenAI):
     """Generic backend class for accessing OpenAI-compatible remote APIs."""
 
@@ -25,3 +29,6 @@ class GenericOpenAI(openai_api.OpenAI):
             ### issues with the certificates on our GPU server.
             http_client=httpx.Client(verify=False)
         )
+
+    def get_model_for(self, model_spec: backends.ModelSpec) -> backends.Model:
+        return GenericOpenAIModel(self.client, model_spec)

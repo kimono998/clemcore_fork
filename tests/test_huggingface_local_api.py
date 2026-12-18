@@ -1,8 +1,10 @@
 import unittest
+from types import SimpleNamespace
+
 import pytest
 
 # Skip all tests if huggingface dependencies aren't available
-pytest.importorskip("clemcore.backends.huggingface_local_api")
+hf = pytest.importorskip("clemcore.backends.huggingface_local_api")
 
 from clemcore import backends
 from clemcore.backends.huggingface_local_api import check_messages, check_context_limit
@@ -16,6 +18,28 @@ MODEL_SPEC = backends.ModelSpec(**{
         "eos_to_cull": "</s>"
     }
 })
+
+
+@pytest.mark.parametrize("model_eos, tokenizer_eos, expected", [
+    (248044, 248046, [248044, 248046]),  # Qwen3.5 end of text and end of turn
+    ([1, 2], 3, [1, 2, 3]),
+    ([1, 2], 2, [1, 2]),
+    (1, 1, 1),
+    (None, 0, [0]),
+    (1, None, 1),
+])
+def test_generation_stops_on_model_and_tokenizer_eos(monkeypatch, model_eos, tokenizer_eos, expected):
+    tokenizer = SimpleNamespace(eos_token_id=tokenizer_eos)
+    config = SimpleNamespace(max_position_embeddings=1024)
+    model = SimpleNamespace(
+        generation_config=SimpleNamespace(eos_token_id=model_eos, pad_token_id=4),
+        parameters=lambda: iter([SimpleNamespace(device="cpu")]),
+    )
+    monkeypatch.setattr(hf, "load_config_and_tokenizer", lambda spec: (tokenizer, config))
+    monkeypatch.setattr(hf, "load_model", lambda spec: model)
+
+    local = hf.HuggingfaceLocalModel(MODEL_SPEC)
+    assert local.model.generation_config.eos_token_id == expected
 
 
 class HuggingfaceLocalTestCase(unittest.TestCase):
